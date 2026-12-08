@@ -2065,6 +2065,17 @@ function leaveMatch(){
 /* =========================================================
    14. NETWORKING
    ========================================================= */
+const PEER_OPTS={
+ debug:1,
+ config:{
+  iceServers:[
+   {urls:'stun:stun.l.google.com:19302'},
+   {urls:'stun:stun1.l.google.com:19302'},
+   {urls:'stun:global.stun.twilio.com:3478'}
+  ]
+ }
+};
+
 function net(m){
  m.i=myId;
  if(solo&&(m.t=='d'||m.t=='sl'||m.t=='tr')){botNet(m);return;}
@@ -2171,40 +2182,76 @@ function hostGame(){
  grabName();isHost=true;myId='host';mapK=$('map').value;matchLen=(+$('tl').value||5)*60;
  const code=rc();
  try{if(peer)peer.destroy();}catch(e){}
- peer=new Peer('monkeyfps-'+code);
+ peer=new Peer('monkeyfps-'+code,PEER_OPTS);
  peer.on('open',()=>{
   room=code;$('room').textContent=code;
   $('roombox').style.display='block';
   $('host').disabled=$('join').disabled=true;$('tl').disabled=true;
   msg('Room open. Waiting for players is optional: you can enter now.');
  });
+ peer.on('disconnected',()=>{
+  if(peer&&!peer.destroyed){try{peer.reconnect();}catch(e){}}
+ });
  peer.on('connection',c=>{
   c.on('data',m=>onMsg(m,c));
+  c.on('error',()=>{});
   c.on('close',()=>{
    if(c._id){delete conns[c._id];rm(c._id);net({t:'bye',x:c._id});}
   });
  });
  peer.on('error',e=>{
   if(e.type=='unavailable-id'){peer.destroy();hostGame();}
-  else msg('Network error: '+e.type);
+  else msg('Network error: '+(e.type||e));
  });
 }
 function joinGame(){
  if(typeof Peer==='undefined'){msg('Multiplayer library could not load (offline?). Try Play vs AI Bots.');return;}
  grabName();
- const code=$('code').value.trim().toUpperCase();
+ const code=$('code').value.replace(/[^A-Za-z0-9]/g,'').toUpperCase();
  if(code.length!=4)return msg('Enter the 4-character room code.');
- isHost=false;room=code;msg('Connecting...');
+ isHost=false;room=code;
+ $('join').disabled=true;
+ msg('Connecting to room '+code+'...');
  try{if(peer)peer.destroy();}catch(e){}
- peer=new Peer();
+ peer=new Peer(undefined,PEER_OPTS);
+ let connected=false;
+ const timer=setTimeout(()=>{
+  if(!connected){
+   $('join').disabled=false;
+   msg('Timed out joining '+code+'. Check the code and make sure the host is still open.');
+  }
+ },10000);
  peer.on('open',id=>{
   myId=id;
-  hc=peer.connect('monkeyfps-'+code);
-  hc.on('open',()=>hc.send({t:'h',i:myId}));
+  hc=peer.connect('monkeyfps-'+code,{reliable:true,serialization:'json'});
+  hc.on('open',()=>{
+   connected=true;
+   clearTimeout(timer);
+   msg('Connected! Loading arena...');
+   hc.send({t:'h',i:myId});
+  });
   hc.on('data',m=>onMsg(m));
-  hc.on('close',()=>{alert('Disconnected from host.');location.reload();});
+  hc.on('error',e=>{
+   clearTimeout(timer);
+   $('join').disabled=false;
+   msg('Connection failed: '+(e&&e.type?e.type:'could not reach host'));
+  });
+  hc.on('close',()=>{
+   clearTimeout(timer);
+   if(!started){
+    $('join').disabled=false;
+    msg('Host closed or refused connection.');
+   }else{
+    alert('Disconnected from host.');location.reload();
+   }
+  });
  });
- peer.on('error',e=>msg(e.type=='peer-unavailable'?'No room with that code.':'Network error: '+e.type));
+ peer.on('error',e=>{
+  clearTimeout(timer);
+  $('join').disabled=false;
+  if(e.type=='peer-unavailable')msg('No room with code '+code+'.');
+  else msg('Network error: '+(e.type||e));
+ });
 }
 $('host').onclick=hostGame;
 $('join').onclick=joinGame;
